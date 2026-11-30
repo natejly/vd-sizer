@@ -21,11 +21,22 @@ cat >"$apps/vd-sizer.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=vd-sizer
-Comment=Toggle the desktop between default and ultrawide
+Comment=Tray icon to toggle the desktop between default and ultrawide
 Exec=$bin/vd-sizer
 Icon=video-display
 Categories=Utility;Settings;
 Terminal=false
+EOF
+
+cat >"$autostart/vd-sizer.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=vd-sizer
+Comment=Tray icon to toggle the desktop between default and ultrawide
+Exec=$bin/vd-sizer
+Icon=video-display
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
 EOF
 
 cat >"$autostart/vd-sizer-restore.desktop" <<EOF
@@ -38,4 +49,4 @@ X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF
 
-echo "installed. Launch 'vd-sizer' from the app grid, or run: rdres status"
+echo "installed. The vd-sizer tray icon starts at login; start it now with: vd-sizer &"

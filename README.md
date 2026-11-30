@@ -1,8 +1,8 @@
 # vd-sizer
 
 Resize a headless Linux desktop (GNOME on X11, NVIDIA, HDMI dummy plug) to match
-the screen you're remoting in from, for example with RustDesk. It comes with a
-large toggle switch that looks like a hardware switch.
+the screen you're remoting in from, for example with RustDesk. It adds a tray
+icon to switch between profiles.
 
 - **Left: Default**, 2880×1800 at 2×
 - **Right: Ultrawide**, 3440×1440 at 1×
@@ -25,12 +25,16 @@ everything 3× too big.
 git clone https://github.com/natejly/vd-sizer && cd vd-sizer && ./install.sh
 ```
 
-Needs `nvidia-settings`, `xrandr`, `gsettings`, and Python 3 with GTK 4 and
-libadwaita (`python3-gi gir1.2-gtk-4.0 gir1.2-adw-1`).
+Needs `nvidia-settings`, `xrandr`, `gsettings`, `python3-gi`, and a tray host
+that supports StatusNotifierItem (Ubuntu's AppIndicator extension, which is on by
+default). The tray talks to it over D-Bus directly, so libappindicator is not
+needed.
 
 ## Use
 
-Open **vd-sizer** from the app grid and flip the switch. Or use the command line:
+Click the monitor icon in the top bar and pick **Default** or **Ultrawide**. The
+menu also shows the current size. The tray starts at login, and your last choice
+is re-applied then. Or use the command line:
 
 ```
 rdres default      2880x1800 @ 2x

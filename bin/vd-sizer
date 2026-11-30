@@ -1,63 +1,95 @@
 #!/usr/bin/env python3
-"""vd-sizer: a big physical-style toggle between two desktop sizes.
+"""vd-sizer: tray icon to flip the desktop between two sizes.
 
-Left  = default    (2880x1800 @ 2x)
-Right = ultrawide  (3440x1440 @ 1x)
+  Default    2880x1800 @ 2x
+  Ultrawide  3440x1440 @ 1x
 
-All the work is done by `rdres`, which must be on PATH or next to this file.
+Speaks StatusNotifierItem + com.canonical.dbusmenu straight over D-Bus, so it
+needs only python3-gi (no libappindicator). Shows up via Ubuntu's AppIndicator
+extension. The resizing itself is done by `rdres`.
 """
 import os
 import shutil
 import sys
 
-import gi
+from gi.repository import Gio, GLib
 
-gi.require_version("Gtk", "4.0")
-gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
-
-APP_ID = "io.github.natejly.VdSizer"
-LEFT, RIGHT = "default", "ultrawide"
+PROFILES = [
+    ("default", "Default", "2880×1800 @2x"),
+    ("ultrawide", "Ultrawide", "3440×1440 @1x"),
+]
 STATE_FILE = os.path.join(
     os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "vd-sizer", "last"
 )
+BUS_NAME = "io.github.natejly.VdSizer"
+ITEM_PATH = "/StatusNotifierItem"
+MENU_PATH = "/MenuBar"
+ICON = "video-display-symbolic"
 
-CSS = b"""
-.panel {
-  background: linear-gradient(#3a3d42, #25272b);
-  border-radius: 18px;
-  padding: 28px 32px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 6px 18px rgba(0,0,0,.45);
-}
-.screw { min-width: 10px; min-height: 10px; border-radius: 99px;
-  background: radial-gradient(circle at 35% 35%, #9a9ea6, #50535a); }
-.side { font-weight: 800; letter-spacing: 2px; color: #8b8f97; font-size: 13px; }
-.side.on { color: #ffd166; text-shadow: 0 0 8px rgba(255,209,102,.6); }
-.spec { color: #6c7078; font-size: 11px; font-family: monospace; }
+# Menu item ids
+ID_ROOT, ID_STATUS, ID_SEP1, ID_SEP2, ID_QUIT = 0, 1, 2, 3, 4
+ID_PROFILE0 = 10  # profiles are 10, 11, ...
 
-switch.hw {
-  min-width: 150px; min-height: 64px;
-  border-radius: 10px;
-  background: linear-gradient(#141518, #1f2125);
-  border: 2px solid #0c0d0f;
-  box-shadow: inset 0 4px 10px rgba(0,0,0,.8), 0 1px 0 rgba(255,255,255,.07);
-}
-switch.hw:checked { background: linear-gradient(#141518, #1f2125); }
-switch.hw slider {
-  min-width: 70px; min-height: 58px; margin: 1px;
-  border-radius: 8px;
-  background: linear-gradient(90deg, #d9dbe0, #f4f5f7 45%, #b9bcc3);
-  border: 1px solid #6b6e75;
-  box-shadow: 0 3px 6px rgba(0,0,0,.6), inset 0 -3px 0 rgba(0,0,0,.15);
-}
-switch.hw image { color: transparent; }
+SNI_XML = """
+<node><interface name="org.kde.StatusNotifierItem">
+  <property name="Category" type="s" access="read"/>
+  <property name="Id" type="s" access="read"/>
+  <property name="Title" type="s" access="read"/>
+  <property name="Status" type="s" access="read"/>
+  <property name="WindowId" type="i" access="read"/>
+  <property name="IconName" type="s" access="read"/>
+  <property name="IconThemePath" type="s" access="read"/>
+  <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
+  <property name="ItemIsMenu" type="b" access="read"/>
+  <property name="Menu" type="o" access="read"/>
+  <method name="ContextMenu"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+  <method name="Activate"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+  <method name="SecondaryActivate"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+  <method name="Scroll"><arg name="delta" type="i" direction="in"/><arg name="orientation" type="s" direction="in"/></method>
+  <signal name="NewTitle"/><signal name="NewIcon"/><signal name="NewToolTip"/>
+  <signal name="NewStatus"><arg name="status" type="s"/></signal>
+</interface></node>
+"""
 
-.led { min-width: 12px; min-height: 12px; border-radius: 99px;
-  background: #3b1e1e; box-shadow: inset 0 1px 2px rgba(0,0,0,.7); }
-.led.busy { background: #ff9f1c; box-shadow: 0 0 10px #ff9f1c; }
-.led.ok   { background: #2ecc71; box-shadow: 0 0 10px #2ecc71; }
-.led.err  { background: #e74c3c; box-shadow: 0 0 10px #e74c3c; }
-.status { color: #9a9ea6; font-size: 12px; }
+MENU_XML = """
+<node><interface name="com.canonical.dbusmenu">
+  <property name="Version" type="u" access="read"/>
+  <property name="TextDirection" type="s" access="read"/>
+  <property name="Status" type="s" access="read"/>
+  <property name="IconThemePath" type="as" access="read"/>
+  <method name="GetLayout">
+    <arg type="i" name="parentId" direction="in"/><arg type="i" name="recursionDepth" direction="in"/>
+    <arg type="as" name="propertyNames" direction="in"/>
+    <arg type="u" name="revision" direction="out"/><arg type="(ia{sv}av)" name="layout" direction="out"/>
+  </method>
+  <method name="GetGroupProperties">
+    <arg type="ai" name="ids" direction="in"/><arg type="as" name="propertyNames" direction="in"/>
+    <arg type="a(ia{sv})" name="properties" direction="out"/>
+  </method>
+  <method name="GetProperty">
+    <arg type="i" name="id" direction="in"/><arg type="s" name="name" direction="in"/>
+    <arg type="v" name="value" direction="out"/>
+  </method>
+  <method name="Event">
+    <arg type="i" name="id" direction="in"/><arg type="s" name="eventId" direction="in"/>
+    <arg type="v" name="data" direction="in"/><arg type="u" name="timestamp" direction="in"/>
+  </method>
+  <method name="EventGroup">
+    <arg type="a(isvu)" name="events" direction="in"/><arg type="ai" name="idErrors" direction="out"/>
+  </method>
+  <method name="AboutToShow">
+    <arg type="i" name="id" direction="in"/><arg type="b" name="needUpdate" direction="out"/>
+  </method>
+  <method name="AboutToShowGroup">
+    <arg type="ai" name="ids" direction="in"/>
+    <arg type="ai" name="updatesNeeded" direction="out"/><arg type="ai" name="idErrors" direction="out"/>
+  </method>
+  <signal name="ItemsPropertiesUpdated">
+    <arg type="a(ia{sv})" name="updatedProps"/><arg type="a(ias)" name="removedProps"/>
+  </signal>
+  <signal name="LayoutUpdated"><arg type="u" name="revision"/><arg type="i" name="parent"/></signal>
+  <signal name="ItemActivationRequested"><arg type="i" name="id"/><arg type="u" name="timestamp"/></signal>
+</interface></node>
 """
 
 
@@ -74,82 +106,177 @@ def saved_profile():
         return None
 
 
-class Window(Adw.ApplicationWindow):
-    def __init__(self, app):
-        super().__init__(application=app, title="vd-sizer", resizable=False)
+class Tray:
+    def __init__(self, loop):
+        self.loop = loop
         self.rdres = rdres_path()
+        self.current = saved_profile()
         self.busy = False
+        self.status = "rdres not found" if not self.rdres else "…"
+        self.revision = 1
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.sni_info = Gio.DBusNodeInfo.new_for_xml(SNI_XML).interfaces[0]
+        self.menu_info = Gio.DBusNodeInfo.new_for_xml(MENU_XML).interfaces[0]
 
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
-        panel.add_css_class("panel")
+    # ---- startup -------------------------------------------------------
+    def start(self):
+        self.bus.register_object(ITEM_PATH, self.sni_info, self.on_sni_call, self.on_sni_prop, None)
+        self.bus.register_object(MENU_PATH, self.menu_info, self.on_menu_call, self.on_menu_prop, None)
+        Gio.bus_own_name_on_connection(
+            self.bus, BUS_NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE, self.on_name, self.on_name_lost
+        )
 
-        screws = Gtk.CenterBox()
-        screws.set_start_widget(self._screw())
-        screws.set_end_widget(self._screw())
-        panel.append(screws)
+    def on_name(self, _conn, _name):
+        # Re-register whenever the tray host (re)appears, e.g. after a shell restart.
+        Gio.bus_watch_name_on_connection(
+            self.bus, "org.kde.StatusNotifierWatcher", Gio.BusNameWatcherFlags.NONE,
+            self.register_with_watcher, None,
+        )
+        if self.rdres:
+            self.run(["status"], self.on_status)
 
-        row = Gtk.Box(spacing=22, halign=Gtk.Align.CENTER)
-        self.left_lbl, left = self._side("DEFAULT", "2880×1800 @2x")
-        self.right_lbl, right = self._side("ULTRAWIDE", "3440×1440 @1x")
-        self.switch = Gtk.Switch(valign=Gtk.Align.CENTER)
-        self.switch.add_css_class("hw")
-        self.switch.set_active(saved_profile() == RIGHT)
-        self.switch.connect("state-set", self.on_flip)
-        row.append(left)
-        row.append(self.switch)
-        row.append(right)
-        panel.append(row)
+    def on_name_lost(self, _conn, _name):
+        print("vd-sizer: already running", file=sys.stderr)
+        self.loop.quit()
 
-        foot = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
-        self.led = Gtk.Box(valign=Gtk.Align.CENTER)
-        self.led.add_css_class("led")
-        self.status = Gtk.Label(label="")
-        self.status.add_css_class("status")
-        foot.append(self.led)
-        foot.append(self.status)
-        panel.append(foot)
+    def register_with_watcher(self, *_):
+        self.bus.call(
+            "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
+            "RegisterStatusNotifierItem", GLib.Variant("(s)", (BUS_NAME,)),
+            None, Gio.DBusCallFlags.NONE, -1, None, None,
+        )
 
-        outer = Gtk.Box(margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
-        outer.append(panel)
-        self.set_content(outer)
+    # ---- StatusNotifierItem -------------------------------------------
+    def tooltip_text(self):
+        name = dict((k, f"{n} {s}") for k, n, s in PROFILES).get(self.current, "custom")
+        return f"vd-sizer: {name}"
 
-        self._paint_labels(self.switch.get_active())
-        if not self.rdres:
-            self._set_status("err", "rdres not found on PATH")
-            self.switch.set_sensitive(False)
+    def on_sni_prop(self, _c, _s, _p, _i, prop):
+        return {
+            "Category": GLib.Variant("s", "Hardware"),
+            "Id": GLib.Variant("s", "vd-sizer"),
+            "Title": GLib.Variant("s", "vd-sizer"),
+            "Status": GLib.Variant("s", "Active"),
+            "WindowId": GLib.Variant("i", 0),
+            "IconName": GLib.Variant("s", ICON),
+            "IconThemePath": GLib.Variant("s", ""),
+            "ToolTip": GLib.Variant("(sa(iiay)ss)", (ICON, [], "vd-sizer", self.tooltip_text())),
+            "ItemIsMenu": GLib.Variant("b", True),
+            "Menu": GLib.Variant("o", MENU_PATH),
+        }.get(prop)
+
+    def on_sni_call(self, _c, _s, _p, _i, method, params, inv):
+        if method == "Activate":
+            self.toggle()
+        inv.return_value(None)
+
+    # ---- dbusmenu ------------------------------------------------------
+    def items(self):
+        """id -> properties for every menu item, in display order."""
+        out = {}
+        for i, (key, name, spec) in enumerate(PROFILES):
+            out[ID_PROFILE0 + i] = {
+                "label": GLib.Variant("s", f"{name}  —  {spec}"),
+                "toggle-type": GLib.Variant("s", "radio"),
+                "toggle-state": GLib.Variant("i", 1 if key == self.current else 0),
+                "enabled": GLib.Variant("b", not self.busy and bool(self.rdres)),
+            }
+        out[ID_SEP1] = {"type": GLib.Variant("s", "separator")}
+        out[ID_STATUS] = {
+            "label": GLib.Variant("s", "Switching…" if self.busy else self.status),
+            "enabled": GLib.Variant("b", False),
+        }
+        out[ID_SEP2] = {"type": GLib.Variant("s", "separator")}
+        out[ID_QUIT] = {"label": GLib.Variant("s", "Quit")}
+        return out
+
+    def layout(self):
+        kids = [
+            GLib.Variant("(ia{sv}av)", (i, props, []))
+            for i, props in self.items().items()
+        ]
+        return (ID_ROOT, {"children-display": GLib.Variant("s", "submenu")}, kids)
+
+    def on_menu_prop(self, _c, _s, _p, _i, prop):
+        return {
+            "Version": GLib.Variant("u", 3),
+            "TextDirection": GLib.Variant("s", "ltr"),
+            "Status": GLib.Variant("s", "normal"),
+            "IconThemePath": GLib.Variant("as", []),
+        }.get(prop)
+
+    def on_menu_call(self, _c, _s, _p, _i, method, params, inv):
+        if method == "GetLayout":
+            inv.return_value(GLib.Variant("(u(ia{sv}av))", (self.revision, self.layout())))
+        elif method == "GetGroupProperties":
+            ids, _names = params.unpack()
+            items = self.items()
+            want = ids or list(items)
+            inv.return_value(GLib.Variant("(a(ia{sv}))", ([(i, items[i]) for i in want if i in items],)))
+        elif method == "GetProperty":
+            i, name = params.unpack()
+            v = self.items().get(i, {}).get(name)
+            if v is None:
+                inv.return_dbus_error("com.canonical.dbusmenu.Error", "no such property")
+            else:
+                inv.return_value(GLib.Variant("(v)", (v,)))
+        elif method == "Event":
+            i, event, _data, _ts = params.unpack()
+            if event == "clicked":
+                GLib.idle_add(self.on_click, i)
+            inv.return_value(None)
+        elif method == "EventGroup":
+            (events,) = params.unpack()
+            for i, event, _d, _t in events:
+                if event == "clicked":
+                    GLib.idle_add(self.on_click, i)
+            inv.return_value(GLib.Variant("(ai)", ([],)))
+        elif method == "AboutToShow":
+            inv.return_value(GLib.Variant("(b)", (False,)))
+        elif method == "AboutToShowGroup":
+            inv.return_value(GLib.Variant("(aiai)", ([], [])))
         else:
-            self._refresh_status()
+            inv.return_value(None)
 
-    def _screw(self):
-        s = Gtk.Box()
-        s.add_css_class("screw")
-        return s
+    def refresh(self):
+        self.revision += 1
+        self.bus.emit_signal(None, MENU_PATH, "com.canonical.dbusmenu", "LayoutUpdated",
+                             GLib.Variant("(ui)", (self.revision, 0)))
+        self.bus.emit_signal(None, ITEM_PATH, "org.kde.StatusNotifierItem", "NewToolTip", None)
 
-    def _side(self, name, spec):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
-        lbl = Gtk.Label(label=name)
-        lbl.add_css_class("side")
-        sp = Gtk.Label(label=spec)
-        sp.add_css_class("spec")
-        box.append(lbl)
-        box.append(sp)
-        return lbl, box
+    # ---- actions -------------------------------------------------------
+    def on_click(self, i):
+        if i == ID_QUIT:
+            self.loop.quit()
+        elif ID_PROFILE0 <= i < ID_PROFILE0 + len(PROFILES):
+            self.switch(PROFILES[i - ID_PROFILE0][0])
+        return False
 
-    def _paint_labels(self, right_on):
-        for lbl, on in ((self.left_lbl, not right_on), (self.right_lbl, right_on)):
-            (lbl.add_css_class if on else lbl.remove_css_class)("on")
+    def toggle(self):
+        self.switch("default" if self.current == "ultrawide" else "ultrawide")
 
-    def _set_status(self, kind, text):
-        for k in ("busy", "ok", "err"):
-            self.led.remove_css_class(k)
-        if kind:
-            self.led.add_css_class(kind)
-        self.status.set_label(text)
+    def switch(self, key):
+        if self.busy or not self.rdres or key == self.current:
+            return
+        self.busy = True
+        self.refresh()
 
-    def _run(self, args, done):
+        def done(ok, line):
+            self.busy = False
+            if ok:
+                self.current = key
+            self.status = line or ("rdres failed" if not ok else "")
+            self.refresh()
+
+        self.run([key], done)
+
+    def on_status(self, ok, line):
+        self.status = line if ok else f"error: {line}"
+        self.refresh()
+
+    def run(self, args, done):
         proc = Gio.Subprocess.new(
-            [self.rdres, *args],
-            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE,
+            [self.rdres, *args], Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE
         )
 
         def finished(p, res):
@@ -157,54 +284,20 @@ class Window(Adw.ApplicationWindow):
                 _, out, _ = p.communicate_utf8_finish(res)
             except GLib.Error as e:
                 out = e.message
-            done(p.get_successful(), (out or "").strip().splitlines()[-1:] or [""])
+            lines = (out or "").strip().splitlines()
+            done(p.get_successful(), lines[-1] if lines else "")
 
         proc.communicate_utf8_async(None, None, finished)
 
-    def _refresh_status(self):
-        self._run(["status"], lambda ok, lines: self._set_status("ok" if ok else "err", lines[0]))
 
-    def on_flip(self, switch, want_right):
-        if self.busy:
-            return True
-        self.busy = True
-        switch.set_sensitive(False)
-        self._paint_labels(want_right)
-        self._set_status("busy", "switching…")
-        target = RIGHT if want_right else LEFT
-
-        def done(ok, lines):
-            self.busy = False
-            switch.set_sensitive(True)
-            if ok:
-                switch.set_state(want_right)
-                self._set_status("ok", lines[0])
-            else:
-                switch.set_active(not want_right)
-                switch.set_state(not want_right)
-                self._paint_labels(not want_right)
-                self._set_status("err", lines[0] or "rdres failed")
-
-        self._run([target], done)
-        return True  # we call set_state ourselves once rdres finishes
-
-
-class App(Adw.Application):
-    def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
-
-    def do_startup(self):
-        Adw.Application.do_startup(self)
-        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
-        css = Gtk.CssProvider()
-        css.load_from_data(CSS)
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
-
-    def do_activate(self):
-        (self.props.active_window or Window(self)).present()
+def main():
+    loop = GLib.MainLoop()
+    Tray(loop).start()
+    try:
+        loop.run()
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
-    sys.exit(App().run(sys.argv))
+    main()
