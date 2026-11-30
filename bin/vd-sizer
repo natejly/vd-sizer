@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""vd-sizer: a big physical-style toggle between two desktop sizes.
+
+Left  = default    (2880x1800 @ 2x)
+Right = ultrawide  (3440x1440 @ 1x)
+
+All the work is done by `rdres`, which must be on PATH or next to this file.
+"""
+import os
+import shutil
+import sys
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+
+APP_ID = "io.github.natejly.VdSizer"
+LEFT, RIGHT = "default", "ultrawide"
+STATE_FILE = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "vd-sizer", "last"
+)
+
+CSS = b"""
+.panel {
+  background: linear-gradient(#3a3d42, #25272b);
+  border-radius: 18px;
+  padding: 28px 32px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 6px 18px rgba(0,0,0,.45);
+}
+.screw { min-width: 10px; min-height: 10px; border-radius: 99px;
+  background: radial-gradient(circle at 35% 35%, #9a9ea6, #50535a); }
+.side { font-weight: 800; letter-spacing: 2px; color: #8b8f97; font-size: 13px; }
+.side.on { color: #ffd166; text-shadow: 0 0 8px rgba(255,209,102,.6); }
+.spec { color: #6c7078; font-size: 11px; font-family: monospace; }
+
+switch.hw {
+  min-width: 150px; min-height: 64px;
+  border-radius: 10px;
+  background: linear-gradient(#141518, #1f2125);
+  border: 2px solid #0c0d0f;
+  box-shadow: inset 0 4px 10px rgba(0,0,0,.8), 0 1px 0 rgba(255,255,255,.07);
+}
+switch.hw:checked { background: linear-gradient(#141518, #1f2125); }
+switch.hw slider {
+  min-width: 70px; min-height: 58px; margin: 1px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #d9dbe0, #f4f5f7 45%, #b9bcc3);
+  border: 1px solid #6b6e75;
+  box-shadow: 0 3px 6px rgba(0,0,0,.6), inset 0 -3px 0 rgba(0,0,0,.15);
+}
+switch.hw image { color: transparent; }
+
+.led { min-width: 12px; min-height: 12px; border-radius: 99px;
+  background: #3b1e1e; box-shadow: inset 0 1px 2px rgba(0,0,0,.7); }
+.led.busy { background: #ff9f1c; box-shadow: 0 0 10px #ff9f1c; }
+.led.ok   { background: #2ecc71; box-shadow: 0 0 10px #2ecc71; }
+.led.err  { background: #e74c3c; box-shadow: 0 0 10px #e74c3c; }
+.status { color: #9a9ea6; font-size: 12px; }
+"""
+
+
+def rdres_path():
+    here = os.path.join(os.path.dirname(os.path.realpath(__file__)), "rdres")
+    return here if os.access(here, os.X_OK) else shutil.which("rdres")
+
+
+def saved_profile():
+    try:
+        with open(STATE_FILE) as f:
+            return f.read().split()[0]
+    except (OSError, IndexError):
+        return None
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="vd-sizer", resizable=False)
+        self.rdres = rdres_path()
+        self.busy = False
+
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        panel.add_css_class("panel")
+
+        screws = Gtk.CenterBox()
+        screws.set_start_widget(self._screw())
+        screws.set_end_widget(self._screw())
+        panel.append(screws)
+
+        row = Gtk.Box(spacing=22, halign=Gtk.Align.CENTER)
+        self.left_lbl, left = self._side("DEFAULT", "2880×1800 @2x")
+        self.right_lbl, right = self._side("ULTRAWIDE", "3440×1440 @1x")
+        self.switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.switch.add_css_class("hw")
+        self.switch.set_active(saved_profile() == RIGHT)
+        self.switch.connect("state-set", self.on_flip)
+        row.append(left)
+        row.append(self.switch)
+        row.append(right)
+        panel.append(row)
+
+        foot = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        self.led = Gtk.Box(valign=Gtk.Align.CENTER)
+        self.led.add_css_class("led")
+        self.status = Gtk.Label(label="")
+        self.status.add_css_class("status")
+        foot.append(self.led)
+        foot.append(self.status)
+        panel.append(foot)
+
+        outer = Gtk.Box(margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+        outer.append(panel)
+        self.set_content(outer)
+
+        self._paint_labels(self.switch.get_active())
+        if not self.rdres:
+            self._set_status("err", "rdres not found on PATH")
+            self.switch.set_sensitive(False)
+        else:
+            self._refresh_status()
+
+    def _screw(self):
+        s = Gtk.Box()
+        s.add_css_class("screw")
+        return s
+
+    def _side(self, name, spec):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
+        lbl = Gtk.Label(label=name)
+        lbl.add_css_class("side")
+        sp = Gtk.Label(label=spec)
+        sp.add_css_class("spec")
+        box.append(lbl)
+        box.append(sp)
+        return lbl, box
+
+    def _paint_labels(self, right_on):
+        for lbl, on in ((self.left_lbl, not right_on), (self.right_lbl, right_on)):
+            (lbl.add_css_class if on else lbl.remove_css_class)("on")
+
+    def _set_status(self, kind, text):
+        for k in ("busy", "ok", "err"):
+            self.led.remove_css_class(k)
+        if kind:
+            self.led.add_css_class(kind)
+        self.status.set_label(text)
+
+    def _run(self, args, done):
+        proc = Gio.Subprocess.new(
+            [self.rdres, *args],
+            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE,
+        )
+
+        def finished(p, res):
+            try:
+                _, out, _ = p.communicate_utf8_finish(res)
+            except GLib.Error as e:
+                out = e.message
+            done(p.get_successful(), (out or "").strip().splitlines()[-1:] or [""])
+
+        proc.communicate_utf8_async(None, None, finished)
+
+    def _refresh_status(self):
+        self._run(["status"], lambda ok, lines: self._set_status("ok" if ok else "err", lines[0]))
+
+    def on_flip(self, switch, want_right):
+        if self.busy:
+            return True
+        self.busy = True
+        switch.set_sensitive(False)
+        self._paint_labels(want_right)
+        self._set_status("busy", "switching…")
+        target = RIGHT if want_right else LEFT
+
+        def done(ok, lines):
+            self.busy = False
+            switch.set_sensitive(True)
+            if ok:
+                switch.set_state(want_right)
+                self._set_status("ok", lines[0])
+            else:
+                switch.set_active(not want_right)
+                switch.set_state(not want_right)
+                self._paint_labels(not want_right)
+                self._set_status("err", lines[0] or "rdres failed")
+
+        self._run([target], done)
+        return True  # we call set_state ourselves once rdres finishes
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+    def do_activate(self):
+        (self.props.active_window or Window(self)).present()
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))
