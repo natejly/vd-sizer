@@ -4,8 +4,8 @@ Resize a headless Linux desktop (GNOME on X11, NVIDIA, HDMI dummy plug) to match
 the screen you're remoting in from, for example with RustDesk. It adds a tray
 icon to switch between profiles.
 
-- **Left: Default**, 2880×1800 at 2×
-- **Right: Ultrawide**, 3440×1440 at 1×
+- **Default**, 2880×1800 at 2×
+- **Ultrawide**, 3440×1440 at 1×
 
 ## Why
 
