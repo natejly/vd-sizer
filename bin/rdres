@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # rdres — resize this desktop to match the screen RustDesk is viewing it from.
 #
-#   rdres mac        Mac             : 2880x1800 @ 2x
+#   rdres mac        MacBook Pro 14" : 3024x1890 @ 2x  (fullscreen area below the notch)
 #   rdres ultrawide  34" ultrawide   : 3440x1440 @ 1x
 #   rdres WxH [scale]                any size, scale 1 or 2 (default 1)
 #   rdres reset      back to the plain 1920x1080 @ 1x
@@ -87,7 +87,7 @@ set_mode() {
 }
 
 case "${1:-status}" in
-  mac)        set_mode 2880 1800 2; save mac ;;
+  mac)        set_mode 3024 1890 2; save mac ;;
   ultrawide)  set_mode 3440 1440 1; save ultrawide ;;
   reset)      no_fractional
               mutter_scale 1

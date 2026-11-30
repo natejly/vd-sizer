@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """vd-sizer: tray icon to flip the desktop between two sizes.
 
-  Mac        2880x1800 @ 2x
+  Mac        3024x1890 @ 2x
   Ultrawide  3440x1440 @ 1x
 
 Speaks StatusNotifierItem + com.canonical.dbusmenu straight over D-Bus, so it
@@ -15,7 +15,7 @@ import sys
 from gi.repository import Gio, GLib
 
 PROFILES = [
-    ("mac", "Mac", "2880×1800 @2x"),
+    ("mac", "Mac", "3024×1890 @2x"),
     ("ultrawide", "Ultrawide", "3440×1440 @1x"),
 ]
 STATE_FILE = os.path.join(
